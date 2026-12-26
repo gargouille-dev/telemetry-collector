@@ -7,18 +7,23 @@ shopt -s nullglob
 cd "${1:-/var/lib/telemetry}"
 for file in events-*.jsonl; do
 	# One OTLP log per line. The line number fills the nanoseconds: events of the same second stay
-	# distinct, and a file sent twice gives the same logs. A line cut by a crash is skipped.
+	# distinct, and a file sent twice gives the same logs. A line that is not an event, such as one
+	# cut by a crash, is skipped: it must not hold back the files after it.
 	if ! jq -Rnc '
-		[inputs | {line: ., event: (fromjson? // empty)}] | to_entries | map({
-			timeUnixNano: "\(.value.event.time | fromdate)\(1000000000 + .key | tostring[1:])",
-			eventName: .value.event.event,
+		[inputs | . as $line | try (fromjson | {
+			line: $line,
+			event: (.event | strings),
+			time: (.time | fromdate)
+		}) catch empty] | to_entries | map({
+			timeUnixNano: "\(.value.time)\(1000000000 + .key | tostring[1:])",
+			eventName: .value.event,
 			body: {stringValue: .value.line}
 		}) | {resourceLogs: [{
 			resource: {attributes: [{key: "service.name", value: {stringValue: "telemetry-collector"}}]},
 			scopeLogs: [{logRecords: .}]
-		}]}' "$file" |
+		}]}' "$file" | gzip |
 		curl -fsS --connect-timeout 10 --max-time 60 -o /dev/null -H 'Content-Type: application/json' \
-			--data-binary @- "$STORAGE_URL/v1/logs"; then
+			-H 'Content-Encoding: gzip' --data-binary @- "${STORAGE_URL%/}/v1/logs"; then
 		echo "$file was not accepted: it is kept, and sent again in an hour" >&2
 		exit 0
 	fi

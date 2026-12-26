@@ -62,7 +62,7 @@ the events stay on the server and are removed after 3 days.
 2. On the server, join the network. The command prints a link to approve the server:
 
    ```sh
-   sudo tailscale up --advertise-tags=tag:<tag>
+   sudo tailscale up --advertise-tags=tag:<tag> --shields-up
    ```
 
 3. Give it the storage's address, and send what is waiting:

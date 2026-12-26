@@ -180,7 +180,7 @@ rm -f /var/lib/telemetry/events-*.jsonl
 closed() { find /var/lib/telemetry -name 'events-*.jsonl' | wc -l; }
 send_to() {
 	mkdir -p /etc/telemetry
-	echo "STORAGE_URL=http://$1:4318" >/etc/telemetry/storage.env
+	echo "STORAGE_URL=http://$1:4318/" >/etc/telemetry/storage.env
 	systemctl start telemetry-send.service
 }
 check "storage: the hourly timer is enabled" systemctl is-enabled telemetry-send.timer
@@ -192,7 +192,13 @@ up() { curl -fsS --retry 10 --retry-delay 1 --retry-all-errors -H 'Content-Type:
 check "storage: answers on both interfaces" sh -c "$(declare -f up); up 100.64.0.2 && up 192.0.2.2"
 only_tailscale() { send_to 192.0.2.2 && [ "$(closed)" = 1 ]; }
 check "storage: the sender cannot use another interface" only_tailscale
-sent() { send_to 100.64.0.2 && [ "$(closed)" = 0 ]; }
+caddy_reaches() { podman run --rm --network systemd-web --entrypoint nc "$caddy" -z -w 3 "$1" 4318; }
+check "storage: Caddy's network reaches it on an ordinary interface" caddy_reaches 192.0.2.2
+not_through_tailscale() { ! caddy_reaches 100.64.0.2; }
+check "storage: but not through Tailscale" not_through_tailscale
+# Lines that are not events, in a file older than the real one.
+printf '%s\n' '{}' 123 '{"event":"x","time":"never"}' '{"event":' >/var/lib/telemetry/events-0.jsonl
+sent() { send_to 100.64.0.2 &&[ "$(closed)" = 0 ]; }
 check "storage: on, the events are sent, then removed" sent
 sleep 1
 cat /run/storage/received.json

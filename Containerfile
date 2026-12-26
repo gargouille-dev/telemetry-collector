@@ -8,7 +8,7 @@ FROM quay.io/fedora/fedora-bootc:45
 # avahi would answer mDNS to the internet.
 # What dnf leaves in /var would be copied once, at install, and never updated: it is removed.
 RUN dnf -y upgrade --refresh --advisory-severities=critical,important \
- && dnf -y install greenboot nftables tailscale \
+ && dnf -y install greenboot jq nftables tailscale \
  && dnf -y remove avahi \
  && dnf clean all \
  && rm -rf /var/cache/* /var/lib/dnf /var/lib/tailscale /var/log/dnf5.log /run/dnf /run/selinux-policy
