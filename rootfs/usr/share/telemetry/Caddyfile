@@ -1,0 +1,40 @@
+{
+	admin off
+	persist_config off
+	# HTTP/1.1, one request per connection: the firewall's limit on connections limits requests.
+	servers {
+		protocols h1
+		max_header_size 8KB
+		timeouts {
+			read_header 5s
+			read_body 10s
+			write 10s
+			idle 10s
+		}
+	}
+	# There is no access log, and errors about a request would contain its address.
+	log {
+		exclude http.log.error http.stdlib
+	}
+}
+
+telemetry.gargouille.dev {
+	header Connection close
+
+	@logs {
+		method POST
+		path /v1/logs
+	}
+	handle @logs {
+		request_body {
+			max_size 64KB
+		}
+		reverse_proxy collector:4318 {
+			header_up -X-Forwarded-*
+			header_up -User-Agent
+		}
+	}
+	handle {
+		respond 404
+	}
+}

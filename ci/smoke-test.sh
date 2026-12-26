@@ -1,6 +1,6 @@
 #!/bin/bash
-# Runs as root inside the VM (see README.md): the system is healthy, and SSH accepts the admin's
-# key and nothing else.
+# Runs as root inside the VM (see README.md): the system is healthy, only the known events are
+# written, and SSH accepts the admin's key and nothing else.
 set -uo pipefail
 
 failures=0
@@ -24,11 +24,15 @@ check "system running, no failed unit" test "$state" = running
 check "SELinux set to enforcing" grep -qx SELINUX=enforcing /etc/selinux/config
 check "gardien has no password" sh -c "passwd -S gardien | grep -qE '^gardien (L|LK) '"
 check "root has no password" sh -c "passwd -S root | grep -qE '^root (L|LK) '"
-# Anything but sshd listening outside loopback.
+# Listening outside loopback: sshd, and Podman's DNS on its own networks. The firewall forwards
+# Caddy's ports, so they do not show up here.
 listeners() { ss -Hltunp | awk '$5 !~ /^(127\.|\[::1\])/ && $5 !~ /%lo:/'; }
-only_sshd() { ! listeners | grep -vE '^tcp .*"sshd"' | grep -vE '^udp .*:(68|546) '; }
+only_expected() {
+	! listeners | grep -vE '^tcp .*"sshd"' | grep -vE '^udp .*:(68|546) ' |
+		grep -vE ' 10\.89\.[0-9.]+:53 .*"aardvark-dns"'
+}
 listeners
-check "only sshd listens outside loopback" only_sshd
+check "only sshd and Podman's DNS listen outside loopback" only_expected
 
 # --- updates --------------------------------------------------------------------------------------
 policy() { podman image trust show | grep -qE "$1"; }
@@ -56,6 +60,96 @@ check "rollback: /boot is not automounted" \
 	grep -qF '"systemd.gpt_auto=0"' /usr/lib/bootc/kargs.d/10-no-gpt-auto.toml
 check "install: XFS by default" \
 	sh -c "bootc install print-configuration | grep -q '\"root-fs-type\":\"xfs\"'"
+
+# --- receiving events -----------------------------------------------------------------------------
+# A client on its own network, so that its requests go through the firewall.
+ip netns add client
+ip link add client0 type veth peer name eth0 netns client
+ip address add 192.0.2.1/24 dev client0 && ip link set client0 up
+ip -n client address add 192.0.2.2/24 dev eth0 && ip -n client link set eth0 up
+client() { ip netns exec client "$@"; }
+# Prints the HTTP status. CI's Caddy makes its own certificate, hence -k.
+send() {
+	client curl -sk -m 10 -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
+		--resolve telemetry.gargouille.dev:443:192.0.2.1 "$@"
+}
+logs=https://telemetry.gargouille.dev/v1/logs
+status() { local want=$1; shift; [ "$(send "$@")" = "$want" ]; }
+# Every field a client could hide something in says SECRET.
+event() {
+	cat <<-EOF
+		{"resourceLogs": [{"schemaUrl": "SECRET", "resource": {
+		  "attributes": [{"key": "service.version", "value": {"stringValue": "$2"}},
+		                 {"key": "user", "value": {"stringValue": "SECRET"}}],
+		  "entityRefs": [{"type": "SECRET", "idKeys": ["user"]}]},
+		 "scopeLogs": [{"schemaUrl": "SECRET", "scope": {"name": "SECRET", "version": "SECRET"},
+		  "logRecords": [{"timeUnixNano": "1798300000000000000", "eventName": "$1",
+		   "severityText": "SECRET", "body": {"stringValue": "SECRET"},
+		   "attributes": [{"key": "user", "value": {"stringValue": "SECRET"}}]}]}]}]}
+	EOF
+}
+events=/var/lib/telemetry/events.jsonl
+check "health check: passes" /usr/lib/greenboot/check/required.d/20-telemetry.sh
+# A configuration the collector refuses, just after a start: systemd still says "active" then.
+echo 'receivers: broken' >/run/broken.yaml
+mount --bind /run/broken.yaml /usr/share/telemetry/collector.yaml
+systemctl restart collector.service
+broken_is_seen() { ! /usr/lib/greenboot/check/required.d/20-telemetry.sh; }
+check "health check: fails when the collector does not work" broken_is_seen
+umount /usr/share/telemetry/collector.yaml
+systemctl restart collector.service
+check "health check: passes again" /usr/lib/greenboot/check/required.d/20-telemetry.sh
+check "events: a known event is accepted" status 200 -d "$(event gargouille.test 1.2.3)" "$logs"
+send -d "$(event gargouille.unknown 1.2.3)" "$logs"
+send -d "$(event gargouille.test SECRET)" "$logs"
+sleep 2
+cat "$events"
+# The only line, with the server's time: the event itself says 15:46:40.
+expected='^\{"event":"gargouille.test","time":"'$(date -u +%F)'T[0-9:]{8}Z","version":"1.2.3"\}$'
+only_known() { [ "$(wc -l <"$events")" = 1 ] && grep -qE "$expected" "$events" && ! grep -q 15:46:40 "$events"; }
+check "events: only the known one is written, with the listed fields only" \
+	only_known
+head -c 70000 /dev/zero | tr '\0' ' ' >/tmp/big
+gzip -k /tmp/big
+check "events: a body over 64 KB is refused" status 413 --data-binary @/tmp/big "$logs"
+check "events: also when it is compressed" \
+	status 400 -H 'Content-Encoding: gzip' --data-binary @/tmp/big.gz "$logs"
+check "events: other paths are not served" status 404 -d '{}' https://telemetry.gargouille.dev/v1/traces
+one_each() {
+	[ "$(client curl -sk -m 10 -w '%{num_connects} ' -d '{}' -H 'Content-Type: application/json' \
+		--resolve telemetry.gargouille.dev:443:192.0.2.1 -o /dev/null -o /dev/null "$logs" "$logs")" = '1 1 ' ]
+}
+check "events: one request per connection" one_each
+systemctl stop collector.service
+check "events: an error reaches the client" status 502 -d '{}' "$logs"
+systemctl start collector.service
+service_logs() { journalctl -b --no-pager -u caddy.service -u collector.service; }
+check "events: the services do log" sh -c "journalctl -b -u caddy.service | grep -q 'serving initial configuration'"
+no_address() { ! service_logs | grep -F 192.0.2.2; }
+check "events: no client address in the logs, even after an error" no_address
+caddy=$(podman inspect --format '{{.ImageName}}' caddy)
+way_out() { podman run --rm --network "$1" --entrypoint nc "$caddy" -z -w 3 1.1.1.1 443; }
+check "network: Caddy's has a way out" way_out systemd-web
+systemctl start podman-image-prune.service
+check "images: the ones in use are kept" sh -c "[ \$(podman images -q | wc -l) = 2 ]"
+check "images: the unused ones are removed every week" systemctl is-enabled podman-image-prune.timer
+no_way_out() { ! way_out systemd-telemetry; }
+check "network: the collector's has none" no_way_out
+flood() {
+	for _ in $(seq 80); do
+		client curl -s -m 1 -o /dev/null http://192.0.2.1/ || return 0
+	done
+	return 1
+}
+check "firewall: a flood from one address is cut off" flood
+check "firewall: SSH stays open to it" client timeout 3 bash -c 'read -r banner </dev/tcp/192.0.2.1/22'
+systemctl start systemd-tmpfiles-clean.service
+check "files: the one being written is kept" test -s "$events"
+touch -d '4 days ago' /var/lib/telemetry/events-old.jsonl
+touch -d '2 days ago' /var/lib/telemetry/events-recent.jsonl
+systemd-tmpfiles --clean
+check "files: removed after 3 days" test ! -e /var/lib/telemetry/events-old.jsonl
+check "files: kept until then" test -e /var/lib/telemetry/events-recent.jsonl
 
 # --- sshd, as shipped -----------------------------------------------------------------------------
 # A second sshd, on another port, with the image's own configuration: CI's exception is hidden, and
@@ -119,6 +213,9 @@ check "ssh: port forwarding is refused" refused "administratively prohibited\|fo
 	try admin gardien -W 127.0.0.1:22
 check "ssh: remote forwarding is refused" refused "remote port forwarding failed" \
 	run true admin gardien -R 0:127.0.0.1:22 -o ExitOnForwardFailure=yes
+
+check "firewall: other ports are closed" \
+	sh -c "! ip netns exec client timeout 3 bash -c '</dev/tcp/192.0.2.1/$port'"
 
 shipped /usr/sbin/sshd -T >"$t/effective"
 check "ssh: repeated failures are penalised" grep -qi '^persourcepenalties .*authfail' "$t/effective"

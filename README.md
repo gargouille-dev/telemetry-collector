@@ -9,6 +9,13 @@ Whether and how Gargouille sends telemetry, which would be opt-in, is being deci
 
 To install it on a server, see [docs/install.md](docs/install.md).
 
+## What it keeps
+
+One line per event, with only the fields listed in
+[`collector.yaml`](rootfs/usr/share/telemetry/collector.yaml). For now that is a single test event.
+Anything else a client sends is dropped, and its address is never written. A file is removed 3 days
+after its last event.
+
 ## Build and test
 
 ```sh
@@ -17,9 +24,9 @@ bcvk ephemeral run-ssh --systemd-units "$PWD/ci/units" localhost/telemetry-colle
 ```
 
 The test needs KVM and [bcvk](https://github.com/bootc-dev/bcvk). It boots the image in a throwaway
-VM and checks that the system is healthy, that only sshd listens, and that SSH refuses everything
-but the admin's key. CI runs it on every pull request. bcvk boots its VMs without SELinux, so the test
-does not cover what SELinux would refuse on the server.
+VM and checks that the system is healthy, that only the known events are written, and that SSH
+refuses everything but the admin's key. CI runs it on every pull request. bcvk boots its VMs without
+SELinux, so the test does not cover what SELinux would refuse on the server.
 
 ## License
 

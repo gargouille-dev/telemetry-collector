@@ -8,7 +8,7 @@ FROM quay.io/fedora/fedora-bootc:45
 # avahi would answer mDNS to the internet.
 # What dnf leaves in /var would be copied once, at install, and never updated: it is removed.
 RUN dnf -y upgrade --refresh --advisory-severities=critical,important \
- && dnf -y install greenboot \
+ && dnf -y install greenboot nftables \
  && dnf -y remove avahi \
  && dnf clean all \
  && rm -rf /var/cache/* /var/lib/dnf /var/log/dnf5.log /run/dnf /run/selinux-policy
@@ -25,6 +25,6 @@ RUN chmod 0440 /etc/sudoers.d/gardien && visudo -c \
  && rm /etc/ssh/ssh_host_ed25519_key /etc/ssh/ssh_host_ed25519_key.pub
 
 # The upgrade timer is already enabled in the base.
-RUN systemctl enable greenboot-healthcheck.service
+RUN systemctl enable greenboot-healthcheck.service nftables.service podman-image-prune.timer
 
 RUN bootc container lint --fatal-warnings
