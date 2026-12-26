@@ -41,6 +41,8 @@ gh attestation verify oci://ghcr.io/gargouille-dev/telemetry-collector:latest \
   --repo gargouille-dev/telemetry-collector
 ```
 
+To install it on a server, see [docs/install.md](docs/install.md).
+
 ## Build and test
 
 ```sh
