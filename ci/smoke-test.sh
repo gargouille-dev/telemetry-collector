@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs as root inside the VM (ci/test-vm.sh): the system is healthy, and SSH accepts the admin's
+# Runs as root inside the VM (see README.md): the system is healthy, and SSH accepts the admin's
 # key and nothing else.
 set -uo pipefail
 
@@ -31,7 +31,6 @@ listeners
 check "only sshd listens outside loopback" only_sshd
 
 # --- updates --------------------------------------------------------------------------------------
-# publish.yml checks the other side: the published image passes this policy, and only with our key.
 policy() { podman image trust show | grep -qE "$1"; }
 podman image trust show
 check "images: refused unless listed" policy 'default +reject'
