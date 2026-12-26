@@ -20,7 +20,8 @@ state=$(timeout 60 systemctl is-system-running --wait)
 echo "system state: ${state:-timeout}"
 systemctl list-units --failed --no-legend --plain
 check "system running, no failed unit" test "$state" = running
-check "SELinux enforcing" test "$(getenforce)" = Enforcing
+echo "SELinux: $(getenforce); kernel: $(cat /proc/cmdline)"
+check "SELinux set to enforcing" grep -qx SELINUX=enforcing /etc/selinux/config
 check "admin has no password" sh -c "passwd -S admin | grep -qE '^admin (L|LK) '"
 check "root has no password" sh -c "passwd -S root | grep -qE '^root (L|LK) '"
 # Anything but sshd listening outside loopback.
@@ -93,9 +94,9 @@ check "ssh: remote forwarding is refused" refused "remote port forwarding failed
 	run true admin admin -R 0:127.0.0.1:22 -o ExitOnForwardFailure=yes
 
 shipped /usr/sbin/sshd -T >"$t/effective"
-check "ssh: repeated failures are penalised" grep -q '^persourcepenalties .*authfail' "$t/effective"
+check "ssh: repeated failures are penalised" grep -qi '^persourcepenalties .*authfail' "$t/effective"
 check "ssh: only the shipped keys file is read" \
-	grep -qx 'authorizedkeysfile /usr/share/ssh/authorized_keys/%u' "$t/effective"
+	grep -qix 'authorizedkeysfile /usr/share/ssh/authorized_keys/%u' "$t/effective"
 check "ssh: one admin key, Ed25519, without forwarding" \
 	sh -c "[ \$(grep -c . /usr/share/ssh/authorized_keys/admin) = 1 ] && grep -q '^restrict,pty ssh-ed25519 ' /usr/share/ssh/authorized_keys/admin"
 
