@@ -20,7 +20,7 @@ state=$(timeout 60 systemctl is-system-running --wait)
 echo "system state: ${state:-timeout}"
 systemctl list-units --failed --no-legend --plain
 check "system running, no failed unit" test "$state" = running
-echo "SELinux: $(getenforce); kernel: $(cat /proc/cmdline)"
+# The configuration only: bcvk boots every VM with selinux=0, so nothing here runs under SELinux.
 check "SELinux set to enforcing" grep -qx SELINUX=enforcing /etc/selinux/config
 check "admin has no password" sh -c "passwd -S admin | grep -qE '^admin (L|LK) '"
 check "root has no password" sh -c "passwd -S root | grep -qE '^root (L|LK) '"

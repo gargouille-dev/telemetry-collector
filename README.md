@@ -35,7 +35,8 @@ ci/test-vm.sh localhost/telemetry-collector
 
 The test needs KVM and [bcvk](https://github.com/bootc-dev/bcvk). It boots the image in a throwaway
 VM and checks that the system is healthy, that only sshd listens, and that SSH refuses everything
-but the admin's key. CI runs it on every pull request.
+but the admin's key. CI runs it on every pull request. bcvk boots its VMs without SELinux, so the test
+does not cover what SELinux would refuse on the server.
 
 ## License
 
