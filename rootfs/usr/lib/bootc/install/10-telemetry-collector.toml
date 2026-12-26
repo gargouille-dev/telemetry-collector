@@ -1,0 +1,4 @@
+# Not btrfs: GRUB would not see greenboot's boot counter, and a bad upgrade would reboot forever
+# (https://github.com/fedora-iot/greenboot-rs/issues/262).
+[install.filesystem.root]
+type = "xfs"

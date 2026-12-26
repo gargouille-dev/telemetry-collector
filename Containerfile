@@ -4,9 +4,11 @@
 # within days, so a pinned one soon stops building.
 FROM quay.io/fedora/fedora-bootc:45
 
-# Security updates published after the base was built. avahi would answer mDNS to the internet.
+# Security updates published after the base was built. greenboot rolls back a bad upgrade.
+# avahi would answer mDNS to the internet.
 # What dnf leaves in /var would be copied once, at install, and never updated: it is removed.
 RUN dnf -y upgrade --refresh --advisory-severities=critical,important \
+ && dnf -y install greenboot \
  && dnf -y remove avahi \
  && dnf clean all \
  && rm -rf /var/cache/* /var/lib/dnf /var/log/dnf5.log /run/dnf /run/selinux-policy
@@ -21,5 +23,8 @@ RUN chmod 0440 /etc/sudoers.d/gardien && visudo -c \
  && ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key \
  && sshd -t \
  && rm /etc/ssh/ssh_host_ed25519_key /etc/ssh/ssh_host_ed25519_key.pub
+
+# The upgrade timer is already enabled in the base.
+RUN systemctl enable greenboot-healthcheck.service
 
 RUN bootc container lint --fatal-warnings
