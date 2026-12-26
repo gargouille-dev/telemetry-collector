@@ -1,0 +1,53 @@
+name: publish
+
+on:
+  push:
+    branches: [main]
+  # Fedora's updates reach the server only through a new image.
+  schedule:
+    - cron: "23 1 * * *"
+
+jobs:
+  publish:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    environment: publish
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      IMAGE: ghcr.io/gargouille-dev/telemetry-collector
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/build-image
+        with:
+          image: ${{ env.IMAGE }}
+
+      - uses: redhat-actions/podman-login@7719287bc958425c28c9137c5c95a2c13dae854b # v2.0.1
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      # Signed with our key, as bootc cannot check the attestation below yet (#11).
+      - name: Push, signed
+        id: push
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          SIGNING_PASSPHRASE: ${{ secrets.SIGNING_PASSPHRASE }}
+        run: |
+          mkdir -p ~/.config/containers/registries.d
+          cp rootfs/etc/containers/registries.d/* ~/.config/containers/registries.d/
+          echo "$SIGNING_KEY" >"$RUNNER_TEMP/key"
+          echo -n "$SIGNING_PASSPHRASE" >"$RUNNER_TEMP/passphrase"
+          podman push --digestfile "$RUNNER_TEMP/digest" \
+            --sign-by-sigstore-private-key "$RUNNER_TEMP/key" \
+            --sign-passphrase-file "$RUNNER_TEMP/passphrase" "$IMAGE:latest"
+          echo "digest=$(cat "$RUNNER_TEMP/digest")" >>"$GITHUB_OUTPUT"
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}

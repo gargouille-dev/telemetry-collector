@@ -26,11 +26,26 @@ The settings are in
 [`10-strict.conf`](rootfs/etc/ssh/sshd_config.d/10-strict.conf). Changing the key means building a
 new image, so before losing the old one, keep access to the provider's console.
 
+## The published image
+
+`main` is built every day, to pick up Fedora's updates, and published to
+`ghcr.io/gargouille-dev/telemetry-collector`.
+
+- **Signed with our key:** the server accepts no other image
+  ([`policy.json`](rootfs/etc/containers/policy.json)). bootc cannot check GitHub's attestations yet
+  ([#11](https://github.com/gargouille-dev/telemetry-collector/issues/11)).
+- **Attested by GitHub:** anyone can check that it was built from this repository:
+
+```sh
+gh attestation verify oci://ghcr.io/gargouille-dev/telemetry-collector:latest \
+  --repo gargouille-dev/telemetry-collector
+```
+
 ## Build and test
 
 ```sh
 podman build --pull=newer -t localhost/telemetry-collector .
-ci/test-vm.sh localhost/telemetry-collector
+bcvk ephemeral run-ssh --systemd-units "$PWD/ci/units" localhost/telemetry-collector -- "$(cat ci/smoke-test.sh)"
 ```
 
 The test needs KVM and [bcvk](https://github.com/bootc-dev/bcvk). It boots the image in a throwaway

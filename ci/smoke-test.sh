@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs as root inside the VM (ci/test-vm.sh): the system is healthy, and SSH accepts the admin's
+# Runs as root inside the VM (see README.md): the system is healthy, and SSH accepts the admin's
 # key and nothing else.
 set -uo pipefail
 
@@ -29,6 +29,15 @@ listeners() { ss -Hltunp | awk '$5 !~ /^(127\.|\[::1\])/ && $5 !~ /%lo:/'; }
 only_sshd() { ! listeners | grep -vE '^tcp .*"sshd"' | grep -vE '^udp .*:(68|546) '; }
 listeners
 check "only sshd listens outside loopback" only_sshd
+
+# --- updates --------------------------------------------------------------------------------------
+policy() { podman image trust show | grep -qE "$1"; }
+podman image trust show
+check "images: refused unless listed" policy 'default +reject'
+check "images: ours must be signed" policy 'ghcr.io/gargouille-dev/telemetry-collector +sigstoreSigned'
+unlisted=$(skopeo copy docker://quay.io/fedora/fedora-minimal:45 "dir:$(mktemp -d)" 2>&1)
+echo "$unlisted"
+check "images: an unlisted image is refused" grep -q "rejected by policy" <<<"$unlisted"
 
 # --- sshd, as shipped -----------------------------------------------------------------------------
 # A second sshd, on another port, with the image's own configuration: CI's exception is hidden, and
