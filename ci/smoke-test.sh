@@ -48,6 +48,7 @@ install -m 0600 -o admin -g admin "$t/other.pub" /var/home/admin/.ssh/authorized
 cat "$t/admin.pub" >>/root/.ssh/authorized_keys
 
 shipped() {
+	# shellcheck disable=SC2016 # expanded by the inner shell
 	unshare --mount sh -c '
 		mount --bind /dev/null /etc/ssh/sshd_config.d/00-ci.conf
 		mount --bind "$1" /usr/share/ssh/authorized_keys/admin
