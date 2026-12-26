@@ -1,0 +1,10 @@
+# CI ONLY, given to the VM by bcvk, never in the image: bcvk logs in as root, with a key it puts
+# in /root/.ssh, which the image refuses. The smoke test hides this file from the sshd it tests.
+[Unit]
+Description=CI: allow bcvk's root login
+Before=sshd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'printf "PermitRootLogin prohibit-password\nAllowUsers root\nPubkeyAcceptedAlgorithms +ssh-ed25519,rsa-sha2-512\nMatch User root\n\tAuthorizedKeysFile .ssh/authorized_keys\n" > /etc/ssh/sshd_config.d/00-ci.conf'
