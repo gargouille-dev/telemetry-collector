@@ -52,6 +52,8 @@ done
 check "rollback: the trigger runs at shutdown" \
 	sh -c "systemctl show -P Conflicts greenboot-set-rollback-trigger.service | grep -qw final.target"
 check "rollback: the health check passes" /usr/lib/greenboot/check/required.d/10-ssh.sh
+check "rollback: /boot is not automounted" \
+	grep -qF '"systemd.gpt_auto=0"' /usr/lib/bootc/kargs.d/10-no-gpt-auto.toml
 check "install: XFS by default" \
 	sh -c "bootc install print-configuration | grep -q '\"root-fs-type\":\"xfs\"'"
 
