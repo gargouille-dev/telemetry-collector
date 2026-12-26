@@ -32,7 +32,7 @@ only_expected() {
 		grep -vE ' 10\.89\.[0-9.]+:53 .*"aardvark-dns"'
 }
 listeners
-check "only sshd listens outside loopback" only_expected
+check "only sshd and Podman's DNS listen outside loopback" only_expected
 
 # --- updates --------------------------------------------------------------------------------------
 policy() { podman image trust show | grep -qE "$1"; }
@@ -90,19 +90,36 @@ event() {
 }
 events=/var/lib/telemetry/events.jsonl
 check "health check: passes" /usr/lib/greenboot/check/required.d/20-telemetry.sh
+# A configuration the collector refuses, just after a start: systemd still says "active" then.
+echo 'receivers: broken' >/run/broken.yaml
+mount --bind /run/broken.yaml /usr/share/telemetry/collector.yaml
+systemctl restart collector.service
+broken_is_seen() { ! /usr/lib/greenboot/check/required.d/20-telemetry.sh; }
+check "health check: fails when the collector does not work" broken_is_seen
+umount /usr/share/telemetry/collector.yaml
+systemctl restart collector.service
+check "health check: passes again" /usr/lib/greenboot/check/required.d/20-telemetry.sh
 check "events: a known event is accepted" status 200 -d "$(event gargouille.test 1.2.3)" "$logs"
 send -d "$(event gargouille.unknown 1.2.3)" "$logs"
 send -d "$(event gargouille.test SECRET)" "$logs"
 sleep 2
 cat "$events"
+# The only line, with the server's time: the event itself says 15:46:40.
+expected='^\{"event":"gargouille.test","time":"'$(date -u +%F)'T[0-9:]{8}Z","version":"1.2.3"\}$'
+only_known() { [ "$(wc -l <"$events")" = 1 ] && grep -qE "$expected" "$events" && ! grep -q 15:46:40 "$events"; }
 check "events: only the known one is written, with the listed fields only" \
-	test "$(cat "$events")" = '{"event":"gargouille.test","time":"2026-12-26T15:46:40Z","version":"1.2.3"}'
+	only_known
 head -c 70000 /dev/zero | tr '\0' ' ' >/tmp/big
 gzip -k /tmp/big
 check "events: a body over 64 KB is refused" status 413 --data-binary @/tmp/big "$logs"
 check "events: also when it is compressed" \
 	status 400 -H 'Content-Encoding: gzip' --data-binary @/tmp/big.gz "$logs"
 check "events: other paths are not served" status 404 -d '{}' https://telemetry.gargouille.dev/v1/traces
+one_each() {
+	[ "$(client curl -sk -m 10 -w '%{num_connects} ' -d '{}' -H 'Content-Type: application/json' \
+		--resolve telemetry.gargouille.dev:443:192.0.2.1 -o /dev/null -o /dev/null "$logs" "$logs")" = '1 1 ' ]
+}
+check "events: one request per connection" one_each
 systemctl stop collector.service
 check "events: an error reaches the client" status 502 -d '{}' "$logs"
 systemctl start collector.service
@@ -113,6 +130,9 @@ check "events: no client address in the logs, even after an error" no_address
 caddy=$(podman inspect --format '{{.ImageName}}' caddy)
 way_out() { podman run --rm --network "$1" --entrypoint nc "$caddy" -z -w 3 1.1.1.1 443; }
 check "network: Caddy's has a way out" way_out systemd-web
+systemctl start podman-image-prune.service
+check "images: the ones in use are kept" sh -c "[ \$(podman images -q | wc -l) = 2 ]"
+check "images: the unused ones are removed every week" systemctl is-enabled podman-image-prune.timer
 no_way_out() { ! way_out systemd-telemetry; }
 check "network: the collector's has none" no_way_out
 flood() {

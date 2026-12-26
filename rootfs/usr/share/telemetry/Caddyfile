@@ -14,7 +14,7 @@
 	}
 	# There is no access log, and errors about a request would contain its address.
 	log {
-		exclude http.log.error
+		exclude http.log.error http.stdlib
 	}
 }
 

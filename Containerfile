@@ -25,6 +25,6 @@ RUN chmod 0440 /etc/sudoers.d/gardien && visudo -c \
  && rm /etc/ssh/ssh_host_ed25519_key /etc/ssh/ssh_host_ed25519_key.pub
 
 # The upgrade timer is already enabled in the base.
-RUN systemctl enable greenboot-healthcheck.service nftables.service
+RUN systemctl enable greenboot-healthcheck.service nftables.service podman-image-prune.timer
 
 RUN bootc container lint --fatal-warnings
