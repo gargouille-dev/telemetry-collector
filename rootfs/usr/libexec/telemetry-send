@@ -25,10 +25,12 @@ for file in events-*.jsonl; do
 		curl -sS --connect-timeout 10 --max-time 60 -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
 			-H 'Content-Encoding: gzip' --data-binary @- "${STORAGE_URL%/}/v1/logs") || status=error
 	case $status in
-		200) rm "$file" ;;
+		200) rm -f "$file" ;;
 		# Refused for what it contains: it must not hold back the files after it.
-		400) echo "$file was refused, and is skipped" >&2 ;;
+		400 | 413 | 422) echo "$file was refused, and is skipped" >&2 ;;
 		*)
+			# In a flood, the collector removes the oldest files meanwhile.
+			[ -e "$file" ] || continue
 			echo "$file was not accepted ($status): it is kept, and sent again in an hour" >&2
 			exit 0
 			;;
