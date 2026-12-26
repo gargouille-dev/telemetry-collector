@@ -1,0 +1,2 @@
+# `gardien` has no password to ask for: its SSH key is the only way in.
+gardien ALL=(ALL) NOPASSWD: ALL

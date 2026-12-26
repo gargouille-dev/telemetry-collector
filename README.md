@@ -10,17 +10,17 @@ Gargouille sends telemetry, which would be opt-in, is being decided in
 
 ## SSH
 
-Only `admin` can log in, with the key in
-[`rootfs/usr/share/ssh/authorized_keys/admin`](rootfs/usr/share/ssh/authorized_keys/admin):
+Only `gardien` can log in, with the key in
+[`rootfs/usr/share/ssh/authorized_keys/gardien`](rootfs/usr/share/ssh/authorized_keys/gardien):
 
 ```sh
-ssh admin@<server>
+ssh gardien@<server>
 ```
 
 - No passwords, no root login, and keys added to a home directory are ignored.
 - Ed25519 keys and post-quantum key exchange only, so the client needs OpenSSH 8.5 or later.
 - No port, agent or X11 forwarding.
-- `admin` has `sudo` without a password: whoever holds the key controls the server.
+- `gardien` has `sudo` without a password: whoever holds the key controls the server.
 
 The settings are in
 [`10-strict.conf`](rootfs/etc/ssh/sshd_config.d/10-strict.conf). Changing the key means building a

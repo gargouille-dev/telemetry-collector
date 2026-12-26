@@ -15,9 +15,9 @@ COPY rootfs/ /
 
 # git keeps only the executable bit; sudo and sshd want their files closed to others' writes.
 # `sshd -t` needs a host key: a throwaway one, as each server generates its own on first boot.
-RUN chmod 0440 /etc/sudoers.d/admin && visudo -c \
+RUN chmod 0440 /etc/sudoers.d/gardien && visudo -c \
  && chmod 0600 /etc/ssh/sshd_config.d/10-strict.conf \
- && chmod 0644 /usr/share/ssh/authorized_keys/admin \
+ && chmod 0644 /usr/share/ssh/authorized_keys/gardien \
  && ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key \
  && sshd -t \
  && rm /etc/ssh/ssh_host_ed25519_key /etc/ssh/ssh_host_ed25519_key.pub

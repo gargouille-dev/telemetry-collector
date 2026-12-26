@@ -1,2 +1,0 @@
-# `admin` has no password to ask for: its SSH key is the only way in.
-admin ALL=(ALL) NOPASSWD: ALL

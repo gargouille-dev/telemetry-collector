@@ -22,7 +22,7 @@ systemctl list-units --failed --no-legend --plain
 check "system running, no failed unit" test "$state" = running
 # The configuration only: bcvk boots every VM with selinux=0, so nothing here runs under SELinux.
 check "SELinux set to enforcing" grep -qx SELINUX=enforcing /etc/selinux/config
-check "admin has no password" sh -c "passwd -S admin | grep -qE '^admin (L|LK) '"
+check "gardien has no password" sh -c "passwd -S gardien | grep -qE '^gardien (L|LK) '"
 check "root has no password" sh -c "passwd -S root | grep -qE '^root (L|LK) '"
 # Anything but sshd listening outside loopback.
 listeners() { ss -Hltunp | awk '$5 !~ /^(127\.|\[::1\])/ && $5 !~ /%lo:/'; }
@@ -40,19 +40,19 @@ port=2222
 for key in admin other; do ssh-keygen -q -t ed25519 -N '' -f "$t/$key"; done
 ssh-keygen -q -t rsa -b 4096 -N '' -f "$t/rsa"
 # The options of the real line, and the test keys: RSA too, so that only its type refuses it.
-options=$(cut -d' ' -f1 /usr/share/ssh/authorized_keys/admin)
+options=$(cut -d' ' -f1 /usr/share/ssh/authorized_keys/gardien)
 for key in admin rsa; do echo "$options $(cat "$t/$key.pub")"; done >"$t/authorized"
 chmod 0644 "$t/authorized"
 # Keys in home directories, which must be ignored.
-install -d -m 0700 -o admin -g admin /var/home/admin/.ssh
-install -m 0600 -o admin -g admin "$t/other.pub" /var/home/admin/.ssh/authorized_keys
+install -d -m 0700 -o gardien -g gardien /var/home/gardien/.ssh
+install -m 0600 -o gardien -g gardien "$t/other.pub" /var/home/gardien/.ssh/authorized_keys
 cat "$t/admin.pub" >>/root/.ssh/authorized_keys
 
 shipped() {
 	# shellcheck disable=SC2016 # expanded by the inner shell
 	unshare --mount sh -c '
 		mount --bind /dev/null /etc/ssh/sshd_config.d/00-ci.conf
-		mount --bind "$1" /usr/share/ssh/authorized_keys/admin
+		mount --bind "$1" /usr/share/ssh/authorized_keys/gardien
 		shift; exec "$@"' sh "$t/authorized" "$@"
 }
 shipped /usr/sbin/sshd -D -e -p "$port" -o PerSourcePenalties=no 2>"$t/sshd.log" &
@@ -75,30 +75,30 @@ refused() {
 }
 run() { local command=$1; shift; try "$@" -n -o RemoteCommand="$command"; }
 
-check "ssh: admin logs in with its key" run true admin admin
-check "ssh: admin has sudo" run "sudo -n true" admin admin
+check "ssh: gardien logs in with its key" run true admin gardien
+check "ssh: gardien has sudo" run "sudo -n true" admin gardien
 check "ssh: root is refused, even with a key" refused "Permission denied (publickey)" run true admin root
-check "ssh: a key in the home directory is ignored" refused "Permission denied (publickey)" run true other admin
-check "ssh: an RSA key is refused" refused "Permission denied (publickey)" run true rsa admin
+check "ssh: a key in the home directory is ignored" refused "Permission denied (publickey)" run true other gardien
+check "ssh: an RSA key is refused" refused "Permission denied (publickey)" run true rsa gardien
 check "ssh: passwords are not offered" refused "Permission denied (publickey)" \
-	run true other admin -o PreferredAuthentications=password,keyboard-interactive
+	run true other gardien -o PreferredAuthentications=password,keyboard-interactive
 check "ssh: a key exchange that is not post-quantum is refused" refused "no matching key exchange" \
-	run true admin admin -o KexAlgorithms=curve25519-sha256
+	run true admin gardien -o KexAlgorithms=curve25519-sha256
 check "ssh: other ciphers are refused" refused "no matching cipher" \
-	run true admin admin -o Ciphers=aes256-ctr
+	run true admin gardien -o Ciphers=aes256-ctr
 check "ssh: other host keys are not offered" refused "no matching host key" \
-	run true admin admin -o HostKeyAlgorithms=rsa-sha2-512,ecdsa-sha2-nistp256
+	run true admin gardien -o HostKeyAlgorithms=rsa-sha2-512,ecdsa-sha2-nistp256
 check "ssh: port forwarding is refused" refused "administratively prohibited\|forwarding failed" \
-	try admin admin -W 127.0.0.1:22
+	try admin gardien -W 127.0.0.1:22
 check "ssh: remote forwarding is refused" refused "remote port forwarding failed" \
-	run true admin admin -R 0:127.0.0.1:22 -o ExitOnForwardFailure=yes
+	run true admin gardien -R 0:127.0.0.1:22 -o ExitOnForwardFailure=yes
 
 shipped /usr/sbin/sshd -T >"$t/effective"
 check "ssh: repeated failures are penalised" grep -qi '^persourcepenalties .*authfail' "$t/effective"
 check "ssh: only the shipped keys file is read" \
 	grep -qix 'authorizedkeysfile /usr/share/ssh/authorized_keys/%u' "$t/effective"
 check "ssh: one admin key, Ed25519, without forwarding" \
-	sh -c "[ \$(grep -c . /usr/share/ssh/authorized_keys/admin) = 1 ] && grep -q '^restrict,pty ssh-ed25519 ' /usr/share/ssh/authorized_keys/admin"
+	sh -c "[ \$(grep -c . /usr/share/ssh/authorized_keys/gardien) = 1 ] && grep -q '^restrict,pty ssh-ed25519 ' /usr/share/ssh/authorized_keys/gardien"
 
 if [ "$failures" -gt 0 ]; then
 	echo "--- the tested sshd's log"
