@@ -24,15 +24,15 @@ check "system running, no failed unit" test "$state" = running
 check "SELinux set to enforcing" grep -qx SELINUX=enforcing /etc/selinux/config
 check "gardien has no password" sh -c "passwd -S gardien | grep -qE '^gardien (L|LK) '"
 check "root has no password" sh -c "passwd -S root | grep -qE '^root (L|LK) '"
-# Listening outside loopback: sshd, and Podman's DNS on its own networks. The firewall forwards
-# Caddy's ports, so they do not show up here.
+# Listening outside loopback: sshd, Podman's DNS on its own networks, and Tailscale, whose port the
+# firewall keeps closed. Podman forwards Caddy's ports, so they do not show up here.
 listeners() { ss -Hltunp | awk '$5 !~ /^(127\.|\[::1\])/ && $5 !~ /%lo:/'; }
 only_expected() {
 	! listeners | grep -vE '^tcp .*"sshd"' | grep -vE '^udp .*:(68|546) ' |
-		grep -vE ' 10\.89\.[0-9.]+:53 .*"aardvark-dns"'
+		grep -vE ' 10\.89\.[0-9.]+:53 .*"aardvark-dns"' | grep -vE '^udp .*:41641 .*"tailscaled"'
 }
 listeners
-check "only sshd and Podman's DNS listen outside loopback" only_expected
+check "only sshd, Podman's DNS and Tailscale listen outside loopback" only_expected
 
 # --- updates --------------------------------------------------------------------------------------
 policy() { podman image trust show | grep -qE "$1"; }
@@ -195,7 +195,7 @@ check "storage: the sender cannot use another interface" only_tailscale
 sent() { send_to 100.64.0.2 && [ "$(closed)" = 0 ]; }
 check "storage: on, the events are sent, then removed" sent
 sleep 1
-jq -c . /run/storage/received.json
+cat /run/storage/received.json
 received() {
 	jq -se '[.[].resourceLogs[].scopeLogs[].logRecords[]] | length == 1 and
 		(.[0].body.stringValue | fromjson | .event == "gargouille.test" and .version == "1.2.3")' /run/storage/received.json
