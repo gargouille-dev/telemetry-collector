@@ -81,17 +81,16 @@ jobs:
         run: skopeo login --username "$GITHUB_ACTOR" --password-stdin ghcr.io <<<"$TOKEN"
 
       # Each published image has its fingerprint as a tag: unchanged if :latest is that image.
+      # When the registry does not answer (or has no image yet), publish: at worst, the server
+      # restarts once for nothing.
       - name: Compare with the published image
         id: compare
         env:
           TAG: content-${{ needs.build.outputs.fingerprint }}
         run: |
-          skopeo list-tags "docker://$REPOSITORY" >"$RUNNER_TEMP/tags" 2>"$RUNNER_TEMP/error" ||
-            grep -qiE "name unknown|not found" "$RUNNER_TEMP/error" ||
-            { cat "$RUNNER_TEMP/error"; exit 1; }
           digest() { skopeo inspect --no-tags --format '{{.Digest}}' "docker://$REPOSITORY:$1"; }
           changed=true
-          if grep -q "\"$TAG\"" "$RUNNER_TEMP/tags" && [ "$(digest "$TAG")" = "$(digest latest)" ]; then
+          if latest=$(digest latest) && same=$(digest "$TAG") && [ "$latest" = "$same" ]; then
             changed=false
             echo "Same content as \`:latest\` (\`$TAG\`): nothing published." >>"$GITHUB_STEP_SUMMARY"
           fi

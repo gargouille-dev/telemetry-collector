@@ -36,8 +36,9 @@ policy() { podman image trust show | grep -qE "$1"; }
 podman image trust show
 check "images: refused unless listed" policy 'default +reject'
 check "images: ours must be signed" policy 'ghcr.io/gargouille-dev/telemetry-collector +sigstoreSigned'
-unlisted_refused() { podman pull -q quay.io/fedora/fedora-minimal:45 2>&1 | grep -q "rejected by policy"; }
-check "images: an unlisted image is refused" unlisted_refused
+unlisted=$(skopeo copy docker://quay.io/fedora/fedora-minimal:45 "dir:$(mktemp -d)" 2>&1)
+echo "$unlisted"
+check "images: an unlisted image is refused" grep -q "rejected by policy" <<<"$unlisted"
 
 # --- sshd, as shipped -----------------------------------------------------------------------------
 # A second sshd, on another port, with the image's own configuration: CI's exception is hidden, and
