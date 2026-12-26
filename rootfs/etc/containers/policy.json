@@ -1,0 +1,17 @@
+{
+    "default": [{ "type": "reject" }],
+    "transports": {
+        "docker": {
+            "ghcr.io/gargouille-dev/telemetry-collector": [
+                {
+                    "type": "sigstoreSigned",
+                    "keyPath": "/etc/pki/containers/telemetry-collector.pub",
+                    "signedIdentity": { "type": "matchRepository" }
+                }
+            ]
+        },
+        "containers-storage": {
+            "": [{ "type": "insecureAcceptAnything" }]
+        }
+    }
+}

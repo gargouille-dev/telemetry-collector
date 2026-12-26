@@ -1,0 +1,4 @@
+# The image's signature is stored next to it in the registry.
+docker:
+  ghcr.io/gargouille-dev/telemetry-collector:
+    use-sigstore-attachments: true

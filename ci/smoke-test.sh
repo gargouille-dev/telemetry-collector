@@ -30,6 +30,15 @@ only_sshd() { ! listeners | grep -vE '^tcp .*"sshd"' | grep -vE '^udp .*:(68|546
 listeners
 check "only sshd listens outside loopback" only_sshd
 
+# --- updates --------------------------------------------------------------------------------------
+# publish.yml checks the other side: the published image passes this policy, and only with our key.
+policy() { podman image trust show | grep -qE "$1"; }
+podman image trust show
+check "images: refused unless listed" policy 'default +reject'
+check "images: ours must be signed" policy 'ghcr.io/gargouille-dev/telemetry-collector +sigstoreSigned'
+unlisted_refused() { podman pull -q quay.io/fedora/fedora-minimal:45 2>&1 | grep -q "rejected by policy"; }
+check "images: an unlisted image is refused" unlisted_refused
+
 # --- sshd, as shipped -----------------------------------------------------------------------------
 # A second sshd, on another port, with the image's own configuration: CI's exception is hidden, and
 # a throwaway key stands in for the admin's, whose private half CI does not have. Both changes

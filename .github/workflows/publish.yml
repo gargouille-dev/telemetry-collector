@@ -1,0 +1,162 @@
+# Builds and tests main, and publishes the image if its content changed: signed with our key, which
+# the server checks, and attested by GitHub, which anyone can check.
+name: publish
+
+on:
+  push:
+    branches: [main]
+  # Fedora's updates reach the server only through a new image.
+  schedule:
+    - cron: "23 1 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Never stop a publication half-way: the next one waits.
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash -euo pipefail {0}
+
+env:
+  REPOSITORY: ghcr.io/gargouille-dev/telemetry-collector
+
+jobs:
+  build:
+    name: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    outputs:
+      fingerprint: ${{ steps.image.outputs.fingerprint }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build and test the image
+        id: image
+        uses: ./.github/actions/build-and-test
+
+      - name: Save the image
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+        run: podman save --format oci-archive -o "$RUNNER_TEMP/image.ociarchive" "$IMAGE"
+
+      - name: Hand the image over
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image
+          path: ${{ runner.temp }}/image.ociarchive
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  # The only job with the signing key and the right to publish. It never runs the image.
+  publish:
+    name: publish
+    needs: build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    environment: publish
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Log in to the registry
+        env:
+          TOKEN: ${{ github.token }}
+        run: skopeo login --username "$GITHUB_ACTOR" --password-stdin ghcr.io <<<"$TOKEN"
+
+      # Each published image has its fingerprint as a tag: unchanged if :latest is that image.
+      - name: Compare with the published image
+        id: compare
+        env:
+          TAG: content-${{ needs.build.outputs.fingerprint }}
+        run: |
+          skopeo list-tags "docker://$REPOSITORY" >"$RUNNER_TEMP/tags" 2>"$RUNNER_TEMP/error" ||
+            grep -qiE "name unknown|not found" "$RUNNER_TEMP/error" ||
+            { cat "$RUNNER_TEMP/error"; exit 1; }
+          digest() { skopeo inspect --no-tags --format '{{.Digest}}' "docker://$REPOSITORY:$1"; }
+          changed=true
+          if grep -q "\"$TAG\"" "$RUNNER_TEMP/tags" && [ "$(digest "$TAG")" = "$(digest latest)" ]; then
+            changed=false
+            echo "Same content as \`:latest\` (\`$TAG\`): nothing published." >>"$GITHUB_STEP_SUMMARY"
+          fi
+          echo "changed=$changed" >>"$GITHUB_OUTPUT"
+          echo "tag=$TAG" >>"$GITHUB_OUTPUT"
+
+      - name: Fetch the tested image
+        if: steps.compare.outputs.changed == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image
+          path: ${{ runner.temp }}
+
+      - name: Sign and push
+        id: push
+        if: steps.compare.outputs.changed == 'true'
+        env:
+          TAG: ${{ steps.compare.outputs.tag }}
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          SIGNING_PASSPHRASE: ${{ secrets.SIGNING_PASSPHRASE }}
+        run: |
+          umask 077
+          keys=$(mktemp -d)
+          trap 'rm -rf "$keys"' EXIT
+          printf '%s\n' "$SIGNING_KEY" >"$keys/key"
+          printf '%s' "$SIGNING_PASSPHRASE" >"$keys/passphrase"
+          skopeo copy --registries.d rootfs/etc/containers/registries.d \
+            --sign-by-sigstore-private-key "$keys/key" --sign-passphrase-file "$keys/passphrase" \
+            --digestfile "$RUNNER_TEMP/digest" \
+            "oci-archive:$RUNNER_TEMP/image.ociarchive" "docker://$REPOSITORY:$TAG"
+          echo "digest=$(cat "$RUNNER_TEMP/digest")" >>"$GITHUB_OUTPUT"
+
+      # Before :latest moves, read the image back as the server will: with its own policy. Then
+      # with another key, which must refuse it.
+      - name: Check the signature
+        if: steps.compare.outputs.changed == 'true'
+        env:
+          IMAGE: docker://${{ env.REPOSITORY }}@${{ steps.push.outputs.digest }}
+        run: |
+          key=/etc/pki/containers/telemetry-collector.pub
+          openssl ecparam -name prime256v1 -genkey -noout | openssl ec -pubout -out "$RUNNER_TEMP/wrong.pub"
+          sed "s|$key|$GITHUB_WORKSPACE/rootfs$key|" rootfs/etc/containers/policy.json >"$RUNNER_TEMP/ours.json"
+          sed "s|$key|$RUNNER_TEMP/wrong.pub|" rootfs/etc/containers/policy.json >"$RUNNER_TEMP/wrong.json"
+          read_with() {
+            skopeo copy --registries.d rootfs/etc/containers/registries.d --policy "$1" "$IMAGE" "dir:$RUNNER_TEMP/read"
+          }
+          read_with "$RUNNER_TEMP/ours.json"
+          if read_with "$RUNNER_TEMP/wrong.json" 2>"$RUNNER_TEMP/refusal"; then
+            echo "::error::the image was accepted with another key"; exit 1
+          fi
+          grep "Source image rejected" "$RUNNER_TEMP/refusal"
+
+      - name: Attest where it was built
+        if: steps.compare.outputs.changed == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.REPOSITORY }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+
+      # Last: the server follows :latest.
+      - name: Point latest at it
+        if: steps.compare.outputs.changed == 'true'
+        env:
+          TAG: ${{ steps.compare.outputs.tag }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          skopeo copy --preserve-digests "docker://$REPOSITORY@$DIGEST" "docker://$REPOSITORY:latest"
+          echo "Published \`$REPOSITORY:latest\` (\`$TAG\`, \`$DIGEST\`)." >>"$GITHUB_STEP_SUMMARY"
