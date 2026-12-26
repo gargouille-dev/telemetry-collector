@@ -1,0 +1,3 @@
+# systemd would automount the unused EFI partition on /boot, over the real one. At shutdown that
+# takes /boot away before greenboot has written its rollback trigger. No mount here needs it.
+kargs = ["systemd.gpt_auto=0"]
