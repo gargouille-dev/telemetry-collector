@@ -9,7 +9,7 @@ for file in events-*.jsonl; do
 	# One OTLP log per line. The line number fills the nanoseconds: events of the same second stay
 	# distinct, and a file sent twice gives the same logs. A line that is not an event, such as one
 	# cut by a crash, is skipped: it must not hold back the files after it.
-	if ! jq -Rnc '
+	status=$(jq -Rnc '
 		[inputs | . as $line | try (fromjson | {
 			line: $line,
 			event: (.event | strings),
@@ -22,10 +22,17 @@ for file in events-*.jsonl; do
 			resource: {attributes: [{key: "service.name", value: {stringValue: "telemetry-collector"}}]},
 			scopeLogs: [{logRecords: .}]
 		}]}' "$file" | gzip |
-		curl -fsS --connect-timeout 10 --max-time 60 -o /dev/null -H 'Content-Type: application/json' \
-			-H 'Content-Encoding: gzip' --data-binary @- "${STORAGE_URL%/}/v1/logs"; then
-		echo "$file was not accepted: it is kept, and sent again in an hour" >&2
-		exit 0
-	fi
-	rm "$file"
+		curl -sS --connect-timeout 10 --max-time 60 -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
+			-H 'Content-Encoding: gzip' --data-binary @- "${STORAGE_URL%/}/v1/logs") || status=error
+	case $status in
+		200) rm -f "$file" ;;
+		# Refused for what it contains: it must not hold back the files after it.
+		400 | 413 | 422) echo "$file was refused, and is skipped" >&2 ;;
+		*)
+			# In a flood, the collector removes the oldest files meanwhile.
+			[ -e "$file" ] || continue
+			echo "$file was not accepted ($status): it is kept, and sent again in an hour" >&2
+			exit 0
+			;;
+	esac
 done

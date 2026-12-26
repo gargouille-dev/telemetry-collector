@@ -32,14 +32,14 @@ processors:
         })
 
 exporters:
-  # 1 GB at most. telemetry-send.service removes the files once sent, tmpfiles.d/telemetry.conf
-  # after 3 days otherwise.
+  # 50 files of 1 MB, which also caps what a flood can send in an hour. telemetry-send.service
+  # removes the files once sent, tmpfiles.d/telemetry.conf after 3 days otherwise.
   file:
     path: /var/lib/telemetry/events.jsonl
     encoding: text_encoding
     rotation:
       max_megabytes: 1
-      max_backups: 999
+      max_backups: 49
 
 service:
   extensions: [text_encoding]
