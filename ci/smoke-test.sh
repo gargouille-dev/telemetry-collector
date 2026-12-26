@@ -24,15 +24,15 @@ check "system running, no failed unit" test "$state" = running
 check "SELinux set to enforcing" grep -qx SELINUX=enforcing /etc/selinux/config
 check "gardien has no password" sh -c "passwd -S gardien | grep -qE '^gardien (L|LK) '"
 check "root has no password" sh -c "passwd -S root | grep -qE '^root (L|LK) '"
-# Listening outside loopback: sshd, Caddy's two ports (held by conmon), and Podman's DNS on its own
-# networks.
+# Listening outside loopback: sshd, and Podman's DNS on its own networks. The firewall forwards
+# Caddy's ports, so they do not show up here.
 listeners() { ss -Hltunp | awk '$5 !~ /^(127\.|\[::1\])/ && $5 !~ /%lo:/'; }
 only_expected() {
 	! listeners | grep -vE '^tcp .*"sshd"' | grep -vE '^udp .*:(68|546) ' |
-		grep -vE '^tcp .*:(80|443) .*"conmon"' | grep -vE ' 10\.89\.[0-9.]+:53 .*"aardvark-dns"'
+		grep -vE ' 10\.89\.[0-9.]+:53 .*"aardvark-dns"'
 }
 listeners
-check "only sshd and Caddy listen outside loopback" only_expected
+check "only sshd listens outside loopback" only_expected
 
 # --- updates --------------------------------------------------------------------------------------
 policy() { podman image trust show | grep -qE "$1"; }
@@ -106,11 +106,15 @@ check "events: other paths are not served" status 404 -d '{}' https://telemetry.
 systemctl stop collector.service
 check "events: an error reaches the client" status 502 -d '{}' "$logs"
 systemctl start collector.service
-no_address() { ! journalctl -b -u caddy.service -u collector.service | grep -F 192.0.2.2; }
+service_logs() { journalctl -b --no-pager -u caddy.service -u collector.service; }
+check "events: the services do log" sh -c "journalctl -b -u caddy.service | grep -q 'serving initial configuration'"
+no_address() { ! service_logs | grep -F 192.0.2.2; }
 check "events: no client address in the logs, even after an error" no_address
-no_way_out() { ! podman run --rm --network systemd-telemetry --entrypoint wget "$caddy" -T 3 -qO- http://1.1.1.1; }
 caddy=$(podman inspect --format '{{.ImageName}}' caddy)
-check "collector: its network has no way out" no_way_out
+way_out() { podman run --rm --network "$1" --entrypoint nc "$caddy" -z -w 3 1.1.1.1 443; }
+check "network: Caddy's has a way out" way_out systemd-web
+no_way_out() { ! way_out systemd-telemetry; }
+check "network: the collector's has none" no_way_out
 flood() {
 	for _ in $(seq 80); do
 		client curl -s -m 1 -o /dev/null http://192.0.2.1/ || return 0
