@@ -1,0 +1,109 @@
+#!/bin/bash
+# Runs as root inside the VM (ci/test-vm.sh): the system is healthy, and SSH accepts the admin's
+# key and nothing else.
+set -uo pipefail
+
+failures=0
+check() {
+	local description=$1
+	shift
+	if "$@" >/dev/null 2>&1; then
+		echo "ok   $description"
+	else
+		echo "FAIL $description"
+		failures=$((failures + 1))
+	fi
+}
+
+# --- the system ---------------------------------------------------------------------------------
+state=$(timeout 60 systemctl is-system-running --wait)
+echo "system state: ${state:-timeout}"
+systemctl list-units --failed --no-legend --plain
+check "system running, no failed unit" test "$state" = running
+# The configuration only: bcvk boots every VM with selinux=0, so nothing here runs under SELinux.
+check "SELinux set to enforcing" grep -qx SELINUX=enforcing /etc/selinux/config
+check "gardien has no password" sh -c "passwd -S gardien | grep -qE '^gardien (L|LK) '"
+check "root has no password" sh -c "passwd -S root | grep -qE '^root (L|LK) '"
+# Anything but sshd listening outside loopback.
+listeners() { ss -Hltunp | awk '$5 !~ /^(127\.|\[::1\])/ && $5 !~ /%lo:/'; }
+only_sshd() { ! listeners | grep -vE '^tcp .*"sshd"' | grep -vE '^udp .*:(68|546) '; }
+listeners
+check "only sshd listens outside loopback" only_sshd
+
+# --- sshd, as shipped -----------------------------------------------------------------------------
+# A second sshd, on another port, with the image's own configuration: CI's exception is hidden, and
+# a throwaway key stands in for the admin's, whose private half CI does not have. Both changes
+# are seen by this sshd only (its own mount namespace). Penalties are off for it, or the refusals
+# below would lock this test out.
+t=$(mktemp -d)
+port=2222
+for key in admin other; do ssh-keygen -q -t ed25519 -N '' -f "$t/$key"; done
+ssh-keygen -q -t rsa -b 4096 -N '' -f "$t/rsa"
+# The options of the real line, and the test keys: RSA too, so that only its type refuses it.
+options=$(cut -d' ' -f1 /usr/share/ssh/authorized_keys/gardien)
+for key in admin rsa; do echo "$options $(cat "$t/$key.pub")"; done >"$t/authorized"
+chmod 0644 "$t/authorized"
+# Keys in home directories, which must be ignored.
+install -d -m 0700 -o gardien -g gardien /var/home/gardien/.ssh
+install -m 0600 -o gardien -g gardien "$t/other.pub" /var/home/gardien/.ssh/authorized_keys
+cat "$t/admin.pub" >>/root/.ssh/authorized_keys
+
+shipped() {
+	# shellcheck disable=SC2016 # expanded by the inner shell
+	unshare --mount sh -c '
+		mount --bind /dev/null /etc/ssh/sshd_config.d/00-ci.conf
+		mount --bind "$1" /usr/share/ssh/authorized_keys/gardien
+		shift; exec "$@"' sh "$t/authorized" "$@"
+}
+shipped /usr/sbin/sshd -D -e -p "$port" -o PerSourcePenalties=no 2>"$t/sshd.log" &
+sshd=$!
+trap 'kill "$sshd" 2>/dev/null; rm -rf "$t"' EXIT
+for _ in $(seq 20); do ss -Hltn "sport = :$port" | grep -q . && break; sleep 0.5; done
+
+try() {
+	local key=$1 user=$2
+	shift 2
+	timeout 15 ssh -F none -p "$port" -i "$t/$key" -o IdentitiesOnly=yes -o BatchMode=yes \
+		-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$@" "$user@127.0.0.1"
+}
+# Refused with this message, so a test that fails for another reason does not pass.
+refused() {
+	local message=$1 out
+	shift
+	out=$("$@" 2>&1) && return 1
+	grep -q "$message" <<<"$out"
+}
+run() { local command=$1; shift; try "$@" -n -o RemoteCommand="$command"; }
+
+check "ssh: gardien logs in with its key" run true admin gardien
+check "ssh: gardien has sudo" run "sudo -n true" admin gardien
+check "ssh: root is refused, even with a key" refused "Permission denied (publickey)" run true admin root
+check "ssh: a key in the home directory is ignored" refused "Permission denied (publickey)" run true other gardien
+check "ssh: an RSA key is refused" refused "Permission denied (publickey)" run true rsa gardien
+check "ssh: passwords are not offered" refused "Permission denied (publickey)" \
+	run true other gardien -o PreferredAuthentications=password,keyboard-interactive
+check "ssh: a key exchange that is not post-quantum is refused" refused "no matching key exchange" \
+	run true admin gardien -o KexAlgorithms=curve25519-sha256
+check "ssh: other ciphers are refused" refused "no matching cipher" \
+	run true admin gardien -o Ciphers=aes256-ctr
+check "ssh: other host keys are not offered" refused "no matching host key" \
+	run true admin gardien -o HostKeyAlgorithms=rsa-sha2-512,ecdsa-sha2-nistp256
+check "ssh: port forwarding is refused" refused "administratively prohibited\|forwarding failed" \
+	try admin gardien -W 127.0.0.1:22
+check "ssh: remote forwarding is refused" refused "remote port forwarding failed" \
+	run true admin gardien -R 0:127.0.0.1:22 -o ExitOnForwardFailure=yes
+
+shipped /usr/sbin/sshd -T >"$t/effective"
+check "ssh: repeated failures are penalised" grep -qi '^persourcepenalties .*authfail' "$t/effective"
+check "ssh: only the shipped keys file is read" \
+	grep -qix 'authorizedkeysfile /usr/share/ssh/authorized_keys/%u' "$t/effective"
+check "ssh: one admin key, Ed25519, without forwarding" \
+	sh -c "[ \$(grep -c . /usr/share/ssh/authorized_keys/gardien) = 1 ] && grep -q '^restrict,pty ssh-ed25519 ' /usr/share/ssh/authorized_keys/gardien"
+
+if [ "$failures" -gt 0 ]; then
+	echo "--- the tested sshd's log"
+	cat "$t/sshd.log"
+	echo "$failures failed"
+	exit 1
+fi
+echo "all passed"
