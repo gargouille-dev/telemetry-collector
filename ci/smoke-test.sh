@@ -39,6 +39,22 @@ unlisted=$(skopeo copy docker://quay.io/fedora/fedora-minimal:45 "dir:$(mktemp -
 echo "$unlisted"
 check "images: an unlisted image is refused" grep -q "rejected by policy" <<<"$unlisted"
 
+# The VM has no boot loader: a real rollback cannot be tested here, only that its parts are in place.
+timer=bootc-fetch-apply-updates.timer
+systemctl show -p TimersCalendar -p TimersMonotonic -p RandomizedDelayUSec "$timer"
+check "upgrades: the timer is enabled" systemctl is-enabled "$timer"
+check "upgrades: every night at 03:00 UTC" \
+	sh -c "systemctl show -P TimersCalendar $timer | grep -qF 'OnCalendar=*-*-* 03:00:00 UTC ;'"
+check "upgrades: at no other time" test -z "$(systemctl show -P TimersMonotonic "$timer")"
+for unit in greenboot-healthcheck greenboot-set-rollback-trigger; do
+	check "rollback: $unit is enabled" systemctl is-enabled "$unit.service"
+done
+check "rollback: the trigger runs at shutdown" \
+	sh -c "systemctl show -P Conflicts greenboot-set-rollback-trigger.service | grep -qw final.target"
+check "rollback: the health check passes" /usr/lib/greenboot/check/required.d/10-ssh.sh
+check "install: XFS by default" \
+	sh -c "bootc install print-configuration | grep -q '\"root-fs-type\":\"xfs\"'"
+
 # --- sshd, as shipped -----------------------------------------------------------------------------
 # A second sshd, on another port, with the image's own configuration: CI's exception is hidden, and
 # a throwaway key stands in for the admin's, whose private half CI does not have. Both changes
