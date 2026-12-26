@@ -8,7 +8,9 @@
                     "keyPath": "/etc/pki/containers/telemetry-collector.pub",
                     "signedIdentity": { "type": "matchRepository" }
                 }
-            ]
+            ],
+            "docker.io/library/caddy": [{ "type": "insecureAcceptAnything" }],
+            "docker.io/otel/opentelemetry-collector-contrib": [{ "type": "insecureAcceptAnything" }]
         },
         "containers-storage": {
             "": [{ "type": "insecureAcceptAnything" }]

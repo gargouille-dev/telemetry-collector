@@ -1,6 +1,6 @@
 #!/bin/bash
-# Runs as root inside the VM (see README.md): the system is healthy, and SSH accepts the admin's
-# key and nothing else.
+# Runs as root inside the VM (see README.md): the system is healthy, only the known events are
+# written, and SSH accepts the admin's key and nothing else.
 set -uo pipefail
 
 failures=0
@@ -24,11 +24,15 @@ check "system running, no failed unit" test "$state" = running
 check "SELinux set to enforcing" grep -qx SELINUX=enforcing /etc/selinux/config
 check "gardien has no password" sh -c "passwd -S gardien | grep -qE '^gardien (L|LK) '"
 check "root has no password" sh -c "passwd -S root | grep -qE '^root (L|LK) '"
-# Anything but sshd listening outside loopback.
+# Listening outside loopback: sshd, Caddy's two ports (held by conmon), and Podman's DNS on its own
+# networks.
 listeners() { ss -Hltunp | awk '$5 !~ /^(127\.|\[::1\])/ && $5 !~ /%lo:/'; }
-only_sshd() { ! listeners | grep -vE '^tcp .*"sshd"' | grep -vE '^udp .*:(68|546) '; }
+only_expected() {
+	! listeners | grep -vE '^tcp .*"sshd"' | grep -vE '^udp .*:(68|546) ' |
+		grep -vE '^tcp .*:(80|443) .*"conmon"' | grep -vE ' 10\.89\.[0-9.]+:53 .*"aardvark-dns"'
+}
 listeners
-check "only sshd listens outside loopback" only_sshd
+check "only sshd and Caddy listen outside loopback" only_expected
 
 # --- updates --------------------------------------------------------------------------------------
 policy() { podman image trust show | grep -qE "$1"; }
@@ -56,6 +60,72 @@ check "rollback: /boot is not automounted" \
 	grep -qF '"systemd.gpt_auto=0"' /usr/lib/bootc/kargs.d/10-no-gpt-auto.toml
 check "install: XFS by default" \
 	sh -c "bootc install print-configuration | grep -q '\"root-fs-type\":\"xfs\"'"
+
+# --- receiving events -----------------------------------------------------------------------------
+# A client on its own network, so that its requests go through the firewall.
+ip netns add client
+ip link add client0 type veth peer name eth0 netns client
+ip address add 192.0.2.1/24 dev client0 && ip link set client0 up
+ip -n client address add 192.0.2.2/24 dev eth0 && ip -n client link set eth0 up
+client() { ip netns exec client "$@"; }
+# Prints the HTTP status. CI's Caddy makes its own certificate, hence -k.
+send() {
+	client curl -sk -m 10 -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
+		--resolve telemetry.gargouille.dev:443:192.0.2.1 "$@"
+}
+logs=https://telemetry.gargouille.dev/v1/logs
+status() { local want=$1; shift; [ "$(send "$@")" = "$want" ]; }
+# Every field a client could hide something in says SECRET.
+event() {
+	cat <<-EOF
+		{"resourceLogs": [{"schemaUrl": "SECRET", "resource": {
+		  "attributes": [{"key": "service.version", "value": {"stringValue": "$2"}},
+		                 {"key": "user", "value": {"stringValue": "SECRET"}}],
+		  "entityRefs": [{"type": "SECRET", "idKeys": ["user"]}]},
+		 "scopeLogs": [{"schemaUrl": "SECRET", "scope": {"name": "SECRET", "version": "SECRET"},
+		  "logRecords": [{"timeUnixNano": "1798300000000000000", "eventName": "$1",
+		   "severityText": "SECRET", "body": {"stringValue": "SECRET"},
+		   "attributes": [{"key": "user", "value": {"stringValue": "SECRET"}}]}]}]}]}
+	EOF
+}
+events=/var/lib/telemetry/events.jsonl
+check "health check: passes" /usr/lib/greenboot/check/required.d/20-telemetry.sh
+check "events: a known event is accepted" status 200 -d "$(event gargouille.test 1.2.3)" "$logs"
+send -d "$(event gargouille.unknown 1.2.3)" "$logs"
+send -d "$(event gargouille.test SECRET)" "$logs"
+sleep 2
+cat "$events"
+check "events: only the known one is written, with the listed fields only" \
+	test "$(cat "$events")" = '{"event":"gargouille.test","time":"2026-12-26T15:46:40Z","version":"1.2.3"}'
+head -c 70000 /dev/zero | tr '\0' ' ' >/tmp/big
+gzip -k /tmp/big
+check "events: a body over 64 KB is refused" status 413 --data-binary @/tmp/big "$logs"
+check "events: also when it is compressed" \
+	status 400 -H 'Content-Encoding: gzip' --data-binary @/tmp/big.gz "$logs"
+check "events: other paths are not served" status 404 -d '{}' https://telemetry.gargouille.dev/v1/traces
+systemctl stop collector.service
+check "events: an error reaches the client" status 502 -d '{}' "$logs"
+systemctl start collector.service
+no_address() { ! journalctl -b -u caddy.service -u collector.service | grep -F 192.0.2.2; }
+check "events: no client address in the logs, even after an error" no_address
+no_way_out() { ! podman run --rm --network systemd-telemetry --entrypoint wget "$caddy" -T 3 -qO- http://1.1.1.1; }
+caddy=$(podman inspect --format '{{.ImageName}}' caddy)
+check "collector: its network has no way out" no_way_out
+flood() {
+	for _ in $(seq 80); do
+		client curl -s -m 1 -o /dev/null http://192.0.2.1/ || return 0
+	done
+	return 1
+}
+check "firewall: a flood from one address is cut off" flood
+check "firewall: SSH stays open to it" client timeout 3 bash -c 'read -r banner </dev/tcp/192.0.2.1/22'
+systemctl start systemd-tmpfiles-clean.service
+check "files: the one being written is kept" test -s "$events"
+touch -d '4 days ago' /var/lib/telemetry/events-old.jsonl
+touch -d '2 days ago' /var/lib/telemetry/events-recent.jsonl
+systemd-tmpfiles --clean
+check "files: removed after 3 days" test ! -e /var/lib/telemetry/events-old.jsonl
+check "files: kept until then" test -e /var/lib/telemetry/events-recent.jsonl
 
 # --- sshd, as shipped -----------------------------------------------------------------------------
 # A second sshd, on another port, with the image's own configuration: CI's exception is hidden, and
@@ -119,6 +189,9 @@ check "ssh: port forwarding is refused" refused "administratively prohibited\|fo
 	try admin gardien -W 127.0.0.1:22
 check "ssh: remote forwarding is refused" refused "remote port forwarding failed" \
 	run true admin gardien -R 0:127.0.0.1:22 -o ExitOnForwardFailure=yes
+
+check "firewall: other ports are closed" \
+	sh -c "! ip netns exec client timeout 3 bash -c '</dev/tcp/192.0.2.1/$port'"
 
 shipped /usr/sbin/sshd -T >"$t/effective"
 check "ssh: repeated failures are penalised" grep -qi '^persourcepenalties .*authfail' "$t/effective"

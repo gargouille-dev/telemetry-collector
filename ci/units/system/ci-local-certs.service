@@ -1,0 +1,10 @@
+# CI ONLY, given to the VM by bcvk, never in the image: the VM cannot get a certificate for
+# telemetry.gargouille.dev, so Caddy makes its own.
+[Unit]
+Description=CI: certificates made by Caddy itself
+Before=caddy.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'sed "0,/^{/s//{\\n\\tlocal_certs\\n\\tskip_install_trust/" /usr/share/telemetry/Caddyfile >/run/ci-Caddyfile && mount --bind /run/ci-Caddyfile /usr/share/telemetry/Caddyfile'

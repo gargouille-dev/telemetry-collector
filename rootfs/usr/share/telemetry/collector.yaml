@@ -1,0 +1,51 @@
+# Each event becomes one line of JSON, built below from the listed fields: nothing else a client
+# sends can be written. Until gargouille-dev/gargouille#1019 is decided, the only event is a test.
+extensions:
+  text_encoding:
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+        max_request_body_size: 65536 # once decompressed
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 200
+  filter/known:
+    error_mode: propagate
+    logs:
+      log_record:
+        - log.event_name != "gargouille.test"
+        - not IsMatch(resource.attributes["service.version"], "^[0-9]{1,4}\\.[0-9]{1,4}\\.[0-9]{1,4}$")
+  transform/line:
+    error_mode: propagate
+    log_statements:
+      - >-
+        set(log.body, {
+          "time": FormatTime(log.time, "%Y-%m-%dT%H:%M:%SZ"),
+          "event": log.event_name,
+          "version": resource.attributes["service.version"]
+        })
+
+exporters:
+  # 1 GB at most. tmpfiles.d/telemetry.conf removes the files after 3 days.
+  file:
+    path: /var/lib/telemetry/events.jsonl
+    encoding: text_encoding
+    rotation:
+      max_megabytes: 10
+      max_backups: 99
+
+service:
+  extensions: [text_encoding]
+  telemetry:
+    metrics:
+      level: none
+  pipelines:
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, filter/known, transform/line]
+      exporters: [file]
