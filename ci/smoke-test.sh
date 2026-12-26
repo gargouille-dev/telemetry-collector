@@ -211,6 +211,24 @@ check "events: still accepted afterwards" /usr/lib/greenboot/check/required.d/20
 no_way_in() { ! client timeout 3 bash -c '</dev/tcp/100.64.0.1/22'; }
 check "firewall: nothing comes in through Tailscale" no_way_in
 podman rm -f storage >/dev/null
+# A storage that gives every request the same answer. Counts the files tried, out of two.
+tried_with() {
+	podman run -d --rm --name storage --network ns:/run/netns/client --entrypoint caddy "$caddy" \
+		respond --listen :4318 --status "$1"
+	for i in 1 2; do
+		echo '{"event":"gargouille.test","time":"2026-12-26T15:46:40Z","version":"1.2.3"}' >"/var/lib/telemetry/events-$i.jsonl"
+	done
+	sleep 2
+	local since
+	since=$(date +%s)
+	send_to 100.64.0.2
+	podman stop -t 1 storage
+	journalctl -u telemetry-send.service --since "@$since" -o cat
+	[ "$(journalctl -u telemetry-send.service --since "@$since" -o cat | grep -c "^events-[12].jsonl was $2")" = "$3" ] &&
+		[ -e /var/lib/telemetry/events-1.jsonl ]
+}
+check "storage: a refused file does not hold back the next" tried_with 400 "refused" 2
+check "storage: when it is overloaded, the sender stops and keeps the files" tried_with 429 "not accepted (429)" 1
 
 # --- sshd, as shipped -----------------------------------------------------------------------------
 # A second sshd, on another port, with the image's own configuration: CI's exception is hidden, and
