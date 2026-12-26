@@ -32,7 +32,14 @@ jobs:
         run: shellcheck ci/*.sh
 
       - name: Build the image
-        run: podman build -t localhost/telemetry-collector .
+        id: build
+        uses: redhat-actions/buildah-build@719e3c40d8af9790c23eca13f7daa339f2867034 # v3.1.0
+        with:
+          image: telemetry-collector
+          tags: ${{ github.sha }}
+          containerfiles: Containerfile
+          context: .
+          oci: true
 
       # KVM for the runner's user, QEMU, and bcvk, which boots a bootc image in a VM.
       - name: Set up the VM host
@@ -57,4 +64,6 @@ jobs:
           sudo install -m 0755 "$name" /usr/local/bin/bcvk
 
       - name: Boot the image and test it
-        run: ci/test-vm.sh localhost/telemetry-collector
+        env:
+          IMAGE: ${{ steps.build.outputs.image-with-tag }}
+        run: ci/test-vm.sh "$IMAGE"
