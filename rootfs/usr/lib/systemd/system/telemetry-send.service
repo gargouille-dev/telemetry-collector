@@ -1,0 +1,23 @@
+[Unit]
+Description=Send the events to private storage, over Tailscale
+After=collector.service tailscaled.service
+# Written once on the server: see docs/install.md.
+ConditionPathExists=/etc/telemetry/storage.env
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/telemetry/storage.env
+# Close the current file. The restart waits for the collector to stop, so the file is complete;
+# Caddy holds the requests meanwhile.
+ExecStartPre=+/bin/sh -c 'cd /var/lib/telemetry; [ ! -s events.jsonl ] || { mv events.jsonl "events-$$(date -u +%%Y-%%m-%%dT%%H-%%M-%%S).jsonl"; systemctl restart collector.service; }'
+ExecStart=/usr/libexec/telemetry-send
+User=telemetry
+# lo is for DNS.
+RestrictNetworkInterfaces=lo tailscale0
+CapabilityBoundingSet=
+NoNewPrivileges=true
+PrivateDevices=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/telemetry

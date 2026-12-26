@@ -32,13 +32,14 @@ processors:
         })
 
 exporters:
-  # 1 GB at most. tmpfiles.d/telemetry.conf removes the files after 3 days.
+  # 1 GB at most. telemetry-send.service removes the files once sent, tmpfiles.d/telemetry.conf
+  # after 3 days otherwise.
   file:
     path: /var/lib/telemetry/events.jsonl
     encoding: text_encoding
     rotation:
-      max_megabytes: 10
-      max_backups: 99
+      max_megabytes: 1
+      max_backups: 999
 
 service:
   extensions: [text_encoding]

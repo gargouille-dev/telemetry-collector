@@ -120,6 +120,15 @@ one_each() {
 		--resolve telemetry.gargouille.dev:443:192.0.2.1 -o /dev/null -o /dev/null "$logs" "$logs")" = '1 1 ' ]
 }
 check "events: one request per connection" one_each
+during_restart() {
+	systemctl restart collector.service &
+	sleep 0.2
+	status 200 -d '{}' "$logs"
+	local result=$?
+	wait $!
+	return "$result"
+}
+check "events: accepted while the collector restarts" during_restart
 systemctl stop collector.service
 check "events: an error reaches the client" status 502 -d '{}' "$logs"
 systemctl start collector.service
@@ -150,6 +159,52 @@ touch -d '2 days ago' /var/lib/telemetry/events-recent.jsonl
 systemd-tmpfiles --clean
 check "files: removed after 3 days" test ! -e /var/lib/telemetry/events-old.jsonl
 check "files: kept until then" test -e /var/lib/telemetry/events-recent.jsonl
+
+# --- sending to storage ----------------------------------------------------------------------------
+# The storage is a collector on the client's side, reachable through a stand-in for Tailscale's
+# interface, and through an ordinary one.
+check "tailscale: running, not logged in" sh -c "tailscale status --json | jq -e '.BackendState == \"NeedsLogin\"'"
+systemctl stop tailscaled.service
+ip link delete tailscale0 2>/dev/null
+ip link add tailscale0 type veth peer name eth1 netns client
+ip address add 100.64.0.1/24 dev tailscale0 && ip link set tailscale0 up
+ip -n client address add 100.64.0.2/24 dev eth1 && ip -n client link set eth1 up
+ip -n client link set lo up
+mkdir -m 0777 /run/storage
+cat >/run/storage.yaml <<-EOF
+	receivers: {otlp: {protocols: {http: {endpoint: "0.0.0.0:4318"}}}}
+	exporters: {file: {path: /storage/received.json, append: true, flush_interval: 100ms}}
+	service: {pipelines: {logs: {receivers: [otlp], exporters: [file]}}}
+EOF
+rm -f /var/lib/telemetry/events-*.jsonl
+closed() { find /var/lib/telemetry -name 'events-*.jsonl' | wc -l; }
+send_to() {
+	mkdir -p /etc/telemetry
+	echo "STORAGE_URL=http://$1:4318" >/etc/telemetry/storage.env
+	systemctl start telemetry-send.service
+}
+check "storage: the hourly timer is enabled" systemctl is-enabled telemetry-send.timer
+kept_when_off() { send_to 100.64.0.2 && [ "$(closed)" = 1 ]; }
+check "storage: off, the events are kept and no unit fails" kept_when_off
+podman run -d --name storage --network ns:/run/netns/client -v /run/storage.yaml:/etc/otelcol-contrib/config.yaml:ro \
+	-v /run/storage:/storage "$(podman inspect --format '{{.ImageName}}' collector)"
+up() { curl -fsS --retry 10 --retry-delay 1 --retry-all-errors -H 'Content-Type: application/json' -d '{}' "http://$1:4318/v1/logs"; }
+check "storage: answers on both interfaces" sh -c "$(declare -f up); up 100.64.0.2 && up 192.0.2.2"
+only_tailscale() { send_to 192.0.2.2 && [ "$(closed)" = 1 ]; }
+check "storage: the sender cannot use another interface" only_tailscale
+sent() { send_to 100.64.0.2 && [ "$(closed)" = 0 ]; }
+check "storage: on, the events are sent, then removed" sent
+sleep 1
+jq -c . /run/storage/received.json
+received() {
+	jq -se '[.[].resourceLogs[].scopeLogs[].logRecords[]] | length == 1 and
+		(.[0].body.stringValue | fromjson | .event == "gargouille.test" and .version == "1.2.3")' /run/storage/received.json
+}
+check "storage: received the event, once" received
+check "events: still accepted afterwards" /usr/lib/greenboot/check/required.d/20-telemetry.sh
+no_way_in() { ! client timeout 3 bash -c '</dev/tcp/100.64.0.1/22'; }
+check "firewall: nothing comes in through Tailscale" no_way_in
+podman rm -f storage >/dev/null
 
 # --- sshd, as shipped -----------------------------------------------------------------------------
 # A second sshd, on another port, with the image's own configuration: CI's exception is hidden, and

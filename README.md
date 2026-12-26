@@ -13,8 +13,10 @@ To install it on a server, see [docs/install.md](docs/install.md).
 
 One line per event, with only the fields listed in
 [`collector.yaml`](rootfs/usr/share/telemetry/collector.yaml). For now that is a single test event.
-Anything else a client sends is dropped, and its address is never written. A file is removed 3 days
-after its last event.
+Anything else a client sends is dropped, and its address is never written.
+
+Every hour, the events are sent to private storage over [Tailscale](https://tailscale.com), and
+removed from this server. When the storage does not answer, they are kept for 3 days.
 
 ## Build and test
 

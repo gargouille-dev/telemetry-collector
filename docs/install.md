@@ -50,6 +50,32 @@ For a VPS at OVH that boots with BIOS, from its rescue mode (Debian 12). **It er
    sudo bootc upgrade --check
    ```
 
+## Send the events to private storage
+
+The storage receives OTLP over HTTPS, at an address on your Tailscale network. Until this is done,
+the events stay on the server and are removed after 3 days.
+
+1. In Tailscale's policy, give the server a tag that can reach the storage's address on port 443,
+   and nothing else. Check that no other rule applies to it: a policy without rules
+   [allows everything](https://tailscale.com/kb/1018/acls).
+
+2. On the server, join the network. The command prints a link to approve the server:
+
+   ```sh
+   sudo tailscale up --advertise-tags=tag:<tag>
+   ```
+
+3. Give it the storage's address, and send what is waiting:
+
+   ```sh
+   sudo mkdir -p /etc/telemetry
+   echo 'STORAGE_URL=https://<storage>' | sudo tee /etc/telemetry/storage.env
+   sudo systemctl start telemetry-send
+   sudo journalctl -u telemetry-send
+   ```
+
+## Good to know
+
 If SSH does not answer after the restart, use the provider's KVM console.
 
 OVH configures IPv6 by hand in its own image, so the server has IPv4 only.

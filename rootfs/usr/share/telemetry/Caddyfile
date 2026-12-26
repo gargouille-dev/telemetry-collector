@@ -32,6 +32,8 @@ telemetry.gargouille.dev {
 		reverse_proxy collector:4318 {
 			header_up -X-Forwarded-*
 			header_up -User-Agent
+			# The collector restarts every hour, to close its file.
+			lb_try_duration 5s
 		}
 	}
 	handle {
