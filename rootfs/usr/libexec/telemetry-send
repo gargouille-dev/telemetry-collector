@@ -17,7 +17,7 @@ for file in events-*.jsonl; do
 			resource: {attributes: [{key: "service.name", value: {stringValue: "telemetry-collector"}}]},
 			scopeLogs: [{logRecords: .}]
 		}]}' "$file" |
-		curl -fsS --max-time 60 -o /dev/null -H 'Content-Type: application/json' \
+		curl -fsS --connect-timeout 10 --max-time 60 -o /dev/null -H 'Content-Type: application/json' \
 			--data-binary @- "$STORAGE_URL/v1/logs"; then
 		echo "$file was not accepted: it is kept, and sent again in an hour" >&2
 		exit 0
