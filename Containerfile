@@ -2,7 +2,7 @@
 #   podman build --pull=newer -t localhost/telemetry-collector .
 # The base is a floating tag, not a digest: Fedora rebuilds it daily and deletes old digests
 # within days, so a pinned one soon stops building.
-FROM quay.io/fedora/fedora-bootc:45
+FROM quay.io/fedora/fedora-bootc:46
 
 # Security updates published after the base was built. greenboot rolls back a bad upgrade.
 # avahi would answer mDNS to the internet.
