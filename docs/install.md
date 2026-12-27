@@ -78,4 +78,15 @@ the events stay on the server and are removed after 3 days.
 
 If SSH does not answer after the restart, use the provider's KVM console.
 
-OVH configures IPv6 by hand in its own image, so the server has IPv4 only.
+## IPv6
+
+OVH does not announce the server's IPv6 address: set it once. The address and its gateway are in OVH's
+panel.
+
+```sh
+sudo nmcli con mod "Wired connection 1" ipv6.method manual \
+  ipv6.addresses <address>/128 ipv6.gateway <gateway> ipv6.routes <gateway>/128
+sudo nmcli dev reapply ens3
+```
+
+Add the `AAAA` record last, once the server answers on that address.
