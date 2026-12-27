@@ -1,2 +1,3 @@
 # Caddy's, for its clients and its certificates.
 [Network]
+IPv6=true

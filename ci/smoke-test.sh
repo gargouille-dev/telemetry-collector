@@ -29,7 +29,7 @@ check "root has no password" sh -c "passwd -S root | grep -qE '^root (L|LK) '"
 listeners() { ss -Hltunp | awk '$5 !~ /^(127\.|\[::1\])/ && $5 !~ /%lo:/'; }
 only_expected() {
 	! listeners | grep -vE '^tcp .*"sshd"' | grep -vE '^udp .*:(68|546) ' |
-		grep -vE ' 10\.89\.[0-9.]+:53 .*"aardvark-dns"' | grep -vE '^udp .*:41641 .*"tailscaled"'
+		grep -vE ' (10\.89\.[0-9.]+|\[fd[0-9a-f:]+\]):53 .*"aardvark-dns"' | grep -vE '^udp .*:41641 .*"tailscaled"'
 }
 listeners
 check "only sshd, Podman's DNS and Tailscale listen outside loopback" only_expected
@@ -67,6 +67,8 @@ ip netns add client
 ip link add client0 type veth peer name eth0 netns client
 ip address add 192.0.2.1/24 dev client0 && ip link set client0 up
 ip -n client address add 192.0.2.2/24 dev eth0 && ip -n client link set eth0 up
+ip address add 2001:db8::1/64 dev client0 nodad
+for i in 2 3; do ip -n client address add 2001:db8::$i/64 dev eth0 nodad; done
 client() { ip netns exec client "$@"; }
 # Prints the HTTP status. CI's Caddy makes its own certificate, hence -k.
 send() {
@@ -129,16 +131,21 @@ during_restart() {
 	return "$result"
 }
 check "events: accepted while the collector restarts" during_restart
+over_ipv6() {
+	[ "$(client curl -sk -m 10 -o /dev/null -w '%{http_code}' -d '{}' -H 'Content-Type: application/json' \
+		--resolve 'telemetry.gargouille.dev:443:[2001:db8::1]' "$logs")" = 200 ]
+}
+check "events: accepted over IPv6" over_ipv6
 systemctl stop collector.service
 check "events: an error reaches the client" status 502 -d '{}' "$logs"
 systemctl start collector.service
 service_logs() { journalctl -b --no-pager -u caddy.service -u collector.service; }
 check "events: the services do log" sh -c "journalctl -b -u caddy.service | grep -q 'serving initial configuration'"
-no_address() { ! service_logs | grep -F 192.0.2.2; }
+no_address() { ! service_logs | grep -F -e 192.0.2.2 -e 2001:db8::; }
 check "events: no client address in the logs, even after an error" no_address
 caddy=$(podman inspect --format '{{.ImageName}}' caddy)
 way_out() { podman run --rm --network "$1" --entrypoint nc "$caddy" -z -w 3 1.1.1.1 443; }
-check "network: Caddy's has a way out" way_out systemd-web
+check "network: Caddy's has a way out" way_out systemd-public
 systemctl start podman-image-prune.service
 check "images: the ones in use are kept" sh -c "[ \$(podman images -q | wc -l) = 2 ]"
 check "images: the unused ones are removed every week" systemctl is-enabled podman-image-prune.timer
@@ -151,6 +158,16 @@ flood() {
 	return 1
 }
 check "firewall: a flood from one address is cut off" flood
+# Two addresses of the same /64, which one client can have: they share one limit.
+flood_ipv6() {
+	for _ in $(seq 80); do
+		client curl -s -m 1 -o /dev/null --interface 2001:db8::2 'http://[2001:db8::1]/' && continue
+		! client curl -s -m 1 -o /dev/null --interface 2001:db8::3 'http://[2001:db8::1]/'
+		return
+	done
+	return 1
+}
+check "firewall: over IPv6 too, whatever the address in its network" flood_ipv6
 check "firewall: SSH stays open to it" client timeout 3 bash -c 'read -r banner </dev/tcp/192.0.2.1/22'
 systemctl start systemd-tmpfiles-clean.service
 check "files: the one being written is kept" test -s "$events"
@@ -192,7 +209,7 @@ up() { curl -fsS --retry 10 --retry-delay 1 --retry-all-errors -H 'Content-Type:
 check "storage: answers on both interfaces" sh -c "$(declare -f up); up 100.64.0.2 && up 192.0.2.2"
 only_tailscale() { send_to 192.0.2.2 && [ "$(closed)" = 1 ]; }
 check "storage: the sender cannot use another interface" only_tailscale
-caddy_reaches() { podman run --rm --network systemd-web --entrypoint nc "$caddy" -z -w 3 "$1" 4318; }
+caddy_reaches() { podman run --rm --network systemd-public --entrypoint nc "$caddy" -z -w 3 "$1" 4318; }
 check "storage: Caddy's network reaches it on an ordinary interface" caddy_reaches 192.0.2.2
 not_through_tailscale() { ! caddy_reaches 100.64.0.2; }
 check "storage: but not through Tailscale" not_through_tailscale
