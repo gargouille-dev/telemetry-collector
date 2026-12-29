@@ -24,14 +24,15 @@ check "system running, no failed unit" test "$state" = running
 check "SELinux set to enforcing" grep -qx SELINUX=enforcing /etc/selinux/config
 check "gardien has no password" sh -c "passwd -S gardien | grep -qE '^gardien (L|LK) '"
 check "root has no password" sh -c "passwd -S root | grep -qE '^root (L|LK) '"
-# Listening outside loopback: sshd, Podman's DNS on its own networks, and Tailscale, whose port the
-# firewall keeps closed. Podman forwards Caddy's ports, so they do not show up here.
-listeners() { ss -Hltunp | awk '$5 !~ /^(127\.|\[::1\])/ && $5 !~ /%lo:/'; }
+# Listening outside loopback: sshd, Podman's DNS on its own networks, and Tailscale, whose ports the
+# firewall keeps closed: its own, and random ones it opens for a moment to probe the network.
+# Podman forwards Caddy's ports, so they do not show up here.
+listeners=$(ss -Hltunp | awk '$5 !~ /^(127\.|\[::1\])/ && $5 !~ /%lo:/')
 only_expected() {
-	! listeners | grep -vE '^tcp .*"sshd"' | grep -vE '^udp .*:(68|546) ' |
-		grep -vE ' (10\.89\.[0-9.]+|\[fd[0-9a-f:]+\]):53 .*"aardvark-dns"' | grep -vE '^udp .*:41641 .*"tailscaled"'
+	! grep -vE '^tcp .*"sshd"' <<<"$listeners" | grep -vE '^udp .*:(68|546) ' |
+		grep -vE ' (10\.89\.[0-9.]+|\[fd[0-9a-f:]+\]):53 .*"aardvark-dns"' | grep -vE '^udp .*"tailscaled"'
 }
-listeners
+echo "$listeners"
 check "only sshd, Podman's DNS and Tailscale listen outside loopback" only_expected
 
 # --- updates --------------------------------------------------------------------------------------
@@ -159,11 +160,14 @@ flood() {
 }
 check "firewall: a flood from one address is cut off" flood
 # Two addresses of the same /64, which one client can have: they share one limit.
+# It lets one more through every 2 seconds, which the second address may get: not three in a row.
 flood_ipv6() {
 	for _ in $(seq 80); do
 		client curl -s -m 1 -o /dev/null --interface 2001:db8::2 'http://[2001:db8::1]/' && continue
-		! client curl -s -m 1 -o /dev/null --interface 2001:db8::3 'http://[2001:db8::1]/'
-		return
+		for _ in 1 2 3; do
+			client curl -s -m 1 -o /dev/null --interface 2001:db8::3 'http://[2001:db8::1]/' || return 0
+		done
+		return 1
 	done
 	return 1
 }
@@ -241,12 +245,16 @@ tried_with() {
 		curl -s -m 2 -o /dev/null http://100.64.0.2:4318/ && break
 		sleep 0.5
 	done
-	local since
-	since=$(date +%s)
+	# From a cursor: a time in seconds would also give the lines of the test before.
+	local cursor log
+	cursor=$(mktemp -u)
+	journalctl --sync
+	journalctl -n 1 --cursor-file="$cursor"
 	send_to 100.64.0.2
 	podman stop -t 1 storage
-	journalctl -u telemetry-send.service --since "@$since" -o cat
-	[ "$(journalctl -u telemetry-send.service --since "@$since" -o cat | grep -c "^events-[12].jsonl was $2")" = "$3" ] &&
+	journalctl --sync
+	log=$(journalctl -u telemetry-send.service --cursor-file="$cursor" -o cat)
+	[ "$(grep -c "^events-[12].jsonl was $2" <<<"$log")" = "$3" ] &&
 		[ -e /var/lib/telemetry/events-1.jsonl ] && [ -e /var/lib/telemetry/events-2.jsonl ]
 }
 check "storage: a refused file does not hold back the next" tried_with 400 "refused" 2
